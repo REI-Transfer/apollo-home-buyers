@@ -9,6 +9,8 @@ import { AddressAutocomplete, type AddressAutocompleteHandle, type AddressDetail
 import { isWithinServiceArea } from "@/lib/service-area"
 import { marketPhrase, type Brand } from "@/lib/brand"
 import { RecordSurveyCard } from "@/components/v2/record-survey-card"
+import { AgreementLine } from "@/components/agreement-line"
+import { SUBMIT_LABEL } from "@/lib/consent"
 
 interface SurveyData {
   address: string
@@ -260,7 +262,6 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
     email: "",
     phone: "",
   })
-  const [tcpaConsent, setTcpaConsent] = useState(false)
   const [isSubmitted, setIsSubmitted] = useState(false)
   const [isDisqualified, setIsDisqualified] = useState(false)
   const [disqualifyReason, setDisqualifyReason] = useState("")
@@ -270,6 +271,8 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
   const formStartTime = useRef<number>(Date.now())
   const trackingRef = useRef(captureTrackingData())
   const stage1EventIdRef = useRef<string>("")
+  // Two-step: sealed proof of the agreement given on the contact screen.
+  const consentTokenRef = useRef<string | undefined>(undefined)
   const completeSentRef = useRef(false)
   // Set as soon as a hard-DQ answer is clicked, so a quick second click can't
   // advance (or submit) during the 300ms before the block screen appears.
@@ -343,7 +346,6 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
     if (!emailCheck.valid) errors.email = emailCheck.msg
     const phoneCheck = validatePhone(surveyData.phone)
     if (!phoneCheck.valid) errors.phone = phoneCheck.msg
-    if (!tcpaConsent) errors.tcpaConsent = "Please check the box to continue."
 
     if (Object.keys(errors).length > 0) {
       setValidationErrors(errors)
@@ -375,7 +377,7 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
         zip: surveyData.zip,
         isLegalOwner: surveyData.isLegalOwner,
         listedOnMarket: surveyData.listedOnMarket,
-        tcpa_consent: tcpaConsent,
+        tcpa_consent: true,
         source: `${leadSource} (Stage 1)`,
         submittedAt: new Date().toISOString(),
         meta_event_id: earlyEventId,
@@ -388,7 +390,15 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      }).catch(() => undefined)
+      })
+        .then((r) => r.json())
+        .then((j) => {
+          // Sealed proof of the agreement, sent back with the finished lead (lib/consent-server.ts).
+          // Kept even when the answer comes after the wait below ends.
+          if (typeof j?.consent_token === "string") consentTokenRef.current = j.consent_token
+          return j
+        })
+        .catch(() => undefined)
       await Promise.race([post, new Promise((resolve) => setTimeout(resolve, EARLY_POST_MAX_WAIT_MS))])
     } catch {
       // partial fail shouldn't block user
@@ -441,6 +451,8 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
         meta_event_name: qualified ? 'Lead' : 'LeadLowIntent',
         meta_value: qualified ? score * 25 : 0,
         lead_stage: 'complete',
+        tcpa_consent: true,
+        consent_token: consentTokenRef.current,
         stage1_event_id: stage1EventIdRef.current,
       }
       // Fire weighted Meta Pixel event (browser-side; CAPI is a separate later phase)
@@ -513,6 +525,8 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           lead_stage: 'disqualified',
+          tcpa_consent: true,
+          consent_token: consentTokenRef.current,
           firstName: answers.firstName.trim(),
           lastName: answers.lastName.trim(),
           name: fullName,
@@ -814,25 +828,6 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
                   {validationErrors.phone && <p className="mt-1 text-xs text-red-500">{validationErrors.phone}</p>}
                 </div>
 
-                {/* TCPA consent */}
-                <label className={`flex items-start gap-3 rounded-xl border px-4 py-3 cursor-pointer transition-colors ${
-                  validationErrors.tcpaConsent ? "border-red-500" : "border-[#E2E8F0] hover:border-[#1B2A4A]/40"
-                }`}>
-                  <input
-                    type="checkbox"
-                    checked={tcpaConsent}
-                    onChange={(e) => {
-                      setTcpaConsent(e.target.checked)
-                      if (e.target.checked) setValidationErrors({ ...validationErrors, tcpaConsent: "" })
-                    }}
-                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 accent-[#1B2A4A]"
-                  />
-                  <span className="text-xs text-[#5A6B7D] leading-snug">
-                    By checking this box, I consent to receive calls and text messages (including autodialed) from {brand.companyName || "the company operating this website"} at the phone number provided. Consent is not a condition of any service. Standard message and data rates may apply. Reply STOP to opt out.
-                  </span>
-                </label>
-                {validationErrors.tcpaConsent && <p className="-mt-2 text-xs text-red-500">{validationErrors.tcpaConsent}</p>}
-
                 {/* Honeypot field */}
                 <input
                   type="text"
@@ -870,7 +865,7 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
                     </span>
                   ) : (
                     <>
-                      Get My Cash Offer
+                      {SUBMIT_LABEL}
                       <ArrowRight className="ml-2 h-5 w-5" />
                     </>
                   )}
@@ -878,6 +873,7 @@ function CurrentSurveyCard({ initialAddress, initialDetails, brand }: SurveyCard
               )}
             </div>
           )}
+          {stage1Step === STAGE1_STEPS && <AgreementLine companyName={brand.companyName} />}
         </div>
       </div>
     )
